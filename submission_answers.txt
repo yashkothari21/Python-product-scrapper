@@ -1,0 +1,80 @@
+Q1. Your approach to solving the problem
+
+ANS:-
+
+The core idea was to build one scraper engine that isn't tied to a specific website.
+Instead of writing custom logic for Amazon and then writing it again for Flipkart,
+I built a configuration-driven scraper (ProductVariationScraper + ScrapeConfig) where
+the engine stays the same and only the selectors change per site.
+
+The actual scraping works like this: the browser opens the product page once, dismisses
+any popups or overlays (Amazon is particularly aggressive with these), then scrolls
+through the page to trigger lazy-loaded content. After that, it systematically clicks
+through every variation option — color swatches, size buttons, dropdowns — and records
+the price and availability after each selection. This is depth-first: for every color,
+it cycles through all sizes, then moves to the next color.
+
+For the site detection, I kept it simple — the URL's domain is checked and the right
+config is picked automatically. If the URL doesn't match Amazon or Flipkart, it falls
+back to a generic mode that tries harder: it reads structured JSON-LD data, scans
+tables and definition lists, and looks for currency patterns in the visible page text.
+
+
+Q2. Why your approach is efficient and optimal
+
+ANS:-
+
+The biggest efficiency win is loading the product page only once. Every variation
+combination is explored on that single page instance — there are no extra HTTP requests
+or page navigations. For a product with 4 colors and 6 sizes (24 combinations), you're
+still only making one page load.
+
+Beyond that:
+
+- Variation option locators are created once per dimension before the recursion starts
+  and reused throughout. This avoids hitting the DOM repeatedly to find the same elements.
+
+- Disabled options are detected early and skipped entirely. If a size is greyed out
+  for a selected color, the scraper doesn't bother clicking it or waiting for a page
+  update — it just moves on.
+
+- A seen_keys set tracks which attribute combinations have already been recorded.
+  This prevents duplicate entries if the site reuses DOM nodes or the same option
+  appears in multiple places.
+
+- Instead of fixed sleeps, the scraper uses networkidle waits plus a small debounce
+  (150ms). This means it only waits as long as the site actually needs to update,
+  not a fixed worst-case delay every time.
+
+- For Amazon specifically, the hidden twister input (twister-plus-price-data-price)
+  is read to confirm the price has updated before recording. This avoids capturing
+  stale prices from the previous selection.
+
+
+Q3. Trade-offs and assumptions made
+
+ANS:-
+
+The main trade-off is selector maintenance. The config-driven approach works well
+as long as the selectors stay valid. Amazon and Flipkart do redesign their pages
+occasionally, which would require updating the CSS selectors in scraper.py. The
+upside is that only the selectors need changing — the engine logic doesn't.
+
+A few assumptions in the current implementation:
+
+- It assumes each variation dimension (color, size, etc.) can be expressed as a
+  CSS selector list of clickable or selectable elements. This holds for the vast
+  majority of e-commerce sites but might not work for highly custom UIs.
+
+- The scraper runs single-threaded with one browser page. This is intentional —
+  using multiple pages in parallel would be faster but riskier (more likely to
+  trigger bot detection and rate limiting). For most use cases, the single-page
+  approach is fast enough.
+
+- For generic sites, price and availability extraction is heuristic. It works well
+  on standard sites but may produce unexpected results on heavily custom-built pages.
+  There's no way around this without site-specific configs.
+
+- The popup dismissal window on Amazon is 12 seconds. This is generous but not
+  infinite — very slow connections might still hit edge cases where overlays appear
+  after the window closes.
